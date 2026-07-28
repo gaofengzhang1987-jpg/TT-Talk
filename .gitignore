@@ -1,0 +1,29 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+dist/
+
+# macOS
+.DS_Store
+
+# Test
+.pytest_cache/
+
+# IDE
+.idea/
+.vscode/
+
+# Vault (敏感数据 - 角色卡配置)
+Vault/
+
+# Logs
+*.log
+
+# Virtual env
+venv/
+.venv/
+
+# Environment
+.env
+.env.local

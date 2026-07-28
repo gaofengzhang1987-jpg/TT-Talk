@@ -1,0 +1,21 @@
+# 硅基纸片人圆桌讨论系统 — Python 依赖
+# 安装: pip install -r requirements.txt
+
+# 多 Agent 调度
+autogen-agentchat>=0.7.0
+autogen-ext>=0.7.0
+
+# 结构化输出强约束
+instructor>=1.0
+
+# LLM API
+openai>=2.0
+
+# YAML 角色卡解析
+python-frontmatter>=1.0
+
+# TF-IDF 知识检索
+scikit-learn>=1.0
+
+# 测试
+pytest>=8.0
