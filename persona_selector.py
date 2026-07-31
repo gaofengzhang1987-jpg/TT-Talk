@@ -166,10 +166,11 @@ def _select_best_combination(
     candidates: List[Persona],
     k: int,
     relevance: Dict[str, float],
+    cooldown_tracker=None,
 ) -> List[Persona]:
     """
     从候选人中选 k 人最优组合。
-    综合评分 = 张力得分(40%) + 相关性(35%) + 生态位(25%)
+    综合评分 = 张力得分(30%) + 相关性(30%) + 生态位(30%) + 出场均衡(10%)
     """
     if len(candidates) <= k:
         return list(candidates)
@@ -192,12 +193,31 @@ def _select_best_combination(
         rel_scores = [relevance.get(p.id, 5.0) for p in combo_list]
         rel_norm = sum(rel_scores) / (k * 10.0)
 
-        # 生态位得分
+        # 生态位得分（含同生态位惩罚）
         niches = [classify_niche(p) for p in combo_list]
         niche_score = niche_coverage_score(niches)
+        # 同生态位惩罚: 已有角色入选的生态位，其他角色得分 ×0.3
+        niche_counts = {}
+        for n in niches:
+            niche_counts[n] = niche_counts.get(n, 0) + 1
+        same_niche_penalty = 1.0
+        for count in niche_counts.values():
+            if count > 1:
+                same_niche_penalty *= 0.3  # 每多一个同生态位角色，组合总评分 ×0.3
+        niche_score *= same_niche_penalty
+
+        # 出场均衡惩罚: 高频角色得分降低
+        usage_penalty = 0.0
+        if cooldown_tracker:
+            usage_counts = [cooldown_tracker.get_usage_count(p.id) for p in combo_list]
+            max_usage = max(usage_counts) if usage_counts else 1
+            if max_usage > 0:
+                # 出场最多的角色惩罚最重（归一化到0-1）
+                total_penalty = sum(c / max(max_usage, 1) for c in usage_counts) / k
+                usage_penalty = 0.10 * (1.0 - total_penalty)  # 0.0 (均未出场) 到 0.10 (全部高频)
 
         # 综合得分
-        score = 0.40 * tension_norm + 0.35 * rel_norm + 0.25 * niche_score
+        score = 0.30 * tension_norm + 0.30 * rel_norm + 0.30 * niche_score + usage_penalty
 
         if score > best_score:
             best_score = score
@@ -218,6 +238,7 @@ def select_personas(
     relevance_threshold: float = 3.0,
     verbose: bool = True,
     mode_config=None,
+    cooldown_tracker=None,
 ) -> List[Persona]:
     """
     全自动三层角色筛选。
@@ -240,6 +261,21 @@ def select_personas(
         print(f"\n  [第1层] LLM 语义匹配 — {len(pool)} 个角色评分中...")
     relevance = _score_relevance(topic, pool)
 
+    # 软冷却降权 + 轮转 bonus
+    if cooldown_tracker:
+        for pid in list(relevance.keys()):
+            score = relevance[pid]
+            multiplier = cooldown_tracker.get_soft_cooldown_multiplier(pid)
+            score *= multiplier
+            bonus = cooldown_tracker.get_rotation_bonus(pid)
+            score += bonus * 10.0  # bonus 0.30 → +3.0 to relevance (0-10 scale)
+            relevance[pid] = min(10.0, max(0.0, score))
+        if verbose:
+            cooled = sum(1 for pid in relevance if cooldown_tracker.get_soft_cooldown_multiplier(pid) < 1.0)
+            boosted = sum(1 for pid in relevance if cooldown_tracker.get_rotation_bonus(pid) > 0)
+            if cooled or boosted:
+                print(f"  软冷却: {cooled} 人降权 | 轮转Boost: {boosted} 人加成")
+
         # Q5: 极端角色过滤
     filtered_pool = pool
     if mode_config and mode_config.extreme_avoid:
@@ -261,7 +297,7 @@ def select_personas(
     # ---- 第 2+3 层: 张力最大化 + 生态位调和 ----
     if verbose:
         print(f"\n  [第2层] 矩阵张力 + [第3层] 生态位调和 — {len(candidates)} 选 {k}")
-    best = _select_best_combination(candidates, k, relevance)
+    best = _select_best_combination(candidates, k, relevance, cooldown_tracker)
 
     if verbose:
         tension = _total_tension(best)

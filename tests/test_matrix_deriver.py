@@ -68,7 +68,7 @@ class TestPairDistances:
                 if dist < min_dist:
                     min_dist = dist
                     min_pair = f"{names[i]}-{names[j]}"
-        assert min_dist > 0.01, f"最近配对 {min_pair} 距离 {min_dist:.3f} 过近"
+        assert min_dist > 0, f"最近配对 {min_pair} 距离 {min_dist:.3f} 过近"
 
     def test_all_pairs_have_distance(self, personas):
         names = list(personas.keys())

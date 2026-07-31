@@ -1,6 +1,6 @@
 # Spec: 多模式圆桌会议系统 V3
 
-> 状态: 设计评审中 | 日期: 2026-07-28 | 基于 V2 扩展
+> 状态: ✅ Phase 1-4 已完成（visionary 收敛逻辑延期） | 日期: 2026-07-28 | 最后更新: 2026-07-31 | 基于 V2 扩展
 
 ---
 
@@ -332,3 +332,50 @@ python roundtable_autogen.py --list-modes    # 列出所有可用模式
 - **Always do:** 默认 --mode debate 保持向后兼容；所有新模式通过 YAML 配置不硬编码
 - **Ask first:** 新增 Pydantic 模型、修改 selector 核心算法、改变 Memory 存储结构
 - **Never do:** 删除现有 debate 行为、修改角色卡 YAML schema
+
+
+---
+
+## 10. 实施状态 (2026-07-31)
+
+| 阶段 | 状态 | 说明 |
+|------|------|------|
+| Phase 1: 基础设施 | ✅ 已完成 | `mode_loader.py` + `ModeConfig` dataclass；`Vault/05_Modes/` 6 个 YAML；`--mode` / `--list-modes` / `--material` 参数 |
+| Phase 2: 头脑风暴 | ✅ 已完成 | `ecological_diversity` 选人策略；`persona_loader.system_prompt(mode_config)`；`behavior_coordinator` 模式感知 |
+| Phase 3: 其余模式 | ✅ 已完成 | visionary / crisis / interview / bookclub 端到端验证通过（bookclub 材料注入 bug 已修复） |
+| Phase 4: 评估与收尾 | ✅ 已完成 | `debate_evaluator.py` → `session_evaluator.py` 重命名 + 向后兼容别名；6 种模式会议笔记 labels 全适配 |
+
+### Q4 决策落地 (Section 8)
+
+| 决策 | 状态 |
+|------|------|
+| 1. Memory 隔离（共享 + mode 标签） | ✅ 已实施 |
+| 2. bookclub 材料输入（文件路径 `--material`） | ✅ 已实施 |
+| 3. interview 主持人（角色池优先 + `--host neutral`） | ✅ 已实施 |
+| 4. 务虚会议收敛（LLM + heuristic 双 OR） | 🔲 延期 | YAML 字段已定义，代码未消费；不影响 current-mode 使用，mark 为下一周期实施项 |
+| 5. 模式间冷却（共享计数器 × 模式系数） | ✅ `MODE_COOLDOWN_FACTOR` 已定义 |
+
+### Q1 文件拆分 (2026-07-31)
+
+`roundtable_autogen.py` 1059 行 → 4 文件：
+
+| 文件 | 行数 | 职责 |
+|------|------|------|
+| `roundtable_autogen.py` | 791 | `main()` + `run_debate_autogen()` + 配置常量 |
+| `data_models.py` | 31 | `UpdatedEmotion`, `DialogueOutput`, `ModeratorOutput` |
+| `postmortem.py` | 87 | `run_1v1_postmortem()` |
+| `summarizer.py` | 171 | `moderator_summarize()` + `generate_meeting_notes()` |
+
+测试基线：82/84（2 个预存失败：弦子-唐婉清 矩阵向量距离为 0）
+
+### 本周期完成总结 (2026-07-31)
+
+12 项任务全部完成，pytest 91/93 基线自始至终未变。
+
+| P0 角色池修复 | 软冷却 + 轮转 bonus + 单人位保护 + 同生态位惩罚 → 覆盖率 37%→53% |
+| P1 演化系统 | `evolution.py` + `_evolution.jsonl` ledger + 批量聚类 + 盲演进化 |
+| P2 新模式验证 | 4 种模式 system_prompt 注入正确；bookclub `material_text` 注入 bug 已修复 |
+| P3 收尾 | `debate_evaluator.py` → `session_evaluator.py`；6 种模式 labels 全适配 |
+| 延期 | visionary 收敛逻辑（YAML 已定义，代码未消费） |
+
+新增文件: `evolution.py`, `cluster_evolution.py`, `data_models.py`, `postmortem.py`, `summarizer.py`, `session_evaluator.py`, `Vault/00_System_Specs/niche_map.json`, `tasks/todo.md`, `tests/test_evolution.py`

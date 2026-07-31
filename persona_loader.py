@@ -78,6 +78,23 @@ class Persona:
             theme_str = "、".join(themes) if themes else "无主题标注"
             lines.append(f"- [{date}] {session}: {theme_str}")
         return "\n".join(lines)
+
+    def evolution_context(self, max_recent: int = 3, max_traits: int = 3) -> str:
+        """从 _evolution.jsonl ledger 读取演化上下文（替代散落的多文件方案）。
+
+        返回空字符串如果 knowledge_dir 不可用或 ledger 为空。
+        """
+        import os as _os
+        from evolution import get_evolution_context_for_persona
+        # 尝试定位 knowledge_dir
+        kdir = getattr(self, "_knowledge_dir", None)
+        if not kdir:
+            return ""
+        if not _os.path.isdir(kdir):
+            return ""
+        return get_evolution_context_for_persona(
+            self.name, kdir, max_recent=max_recent, max_traits=max_traits
+        )
     def _mode_strategies_text(self, mode_config=None) -> str:
         """从模式配置生成策略库文本"""
         if mode_config is None or not mode_config.strategies:
@@ -188,11 +205,9 @@ spoken_response 回应策略（三选一）：
 
 
 
-{self.growth_context()}
+{self.evolution_context()}
 
 {mode_config.system_prompt_appendix if mode_config else ""}
-
-{{self.growth_context()}}
 
 {{self._mode_strategies_text(mode_config)}}
 

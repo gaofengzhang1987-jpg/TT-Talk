@@ -46,6 +46,21 @@ def derive_matrix(persona: Persona, use_llm: bool = True) -> Dict[str, float]:
         "temporal_long": float,       # -1(长期) ~ +1(即时)
     }
     """
+    # 如果角色已有 v2 预设 matrix_vectors，标准化为 v2 键集后返回
+    v2_keys = {"ontology_tech", "axiology_efficiency", "epistemology_qual", "transform_radical", "temporal_long"}
+    if persona.matrix_vectors and v2_keys.intersection(persona.matrix_vectors.keys()):
+        result = {k: persona.matrix_vectors.get(k, 0.0) for k in v2_keys}
+        # 对 v2 预设值也施加微小扰动以避免同向量（如果所有维度值相同）
+        vals = list(result.values())
+        if len(set(vals)) <= 1:
+            import hashlib as _hl2
+            _s = int(_hl2.md5(persona.name.encode()).hexdigest()[:8], 16) / 0xFFFFFFFF
+            _bo = 0.01 + _s * 0.01
+            for i, k in enumerate(v2_keys):
+                result[k] += _bo * (i + 1) * (1 if _s > 0.5 else -1)
+                result[k] = max(-1.0, min(1.0, result[k]))
+        return result
+
     if use_llm:
         try:
             result = _llm_narrative_derive(persona)

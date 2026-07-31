@@ -23,7 +23,6 @@ from datetime import datetime
 from pathlib import Path
 from typing import Dict, List
 
-from pydantic import BaseModel, Field
 
 from persona_loader import load_all_personas, Persona
 from persona_selector import select_personas
@@ -34,7 +33,8 @@ from select_speaker import create_selector_func
 from pad_engine import decay_emotion, format_emotion_context, format_emotion_for_style
 from affinity_matrix import AffinityTracker
 from reflection import generate_reflection, format_reflection_for_display, save_reflection_to_knowledge, save_knowledge_gained, save_bias_state, save_interest_hints
-from debate_evaluator import evaluate_debate, format_eval_display
+from evolution import save_to_evolution
+from session_evaluator import evaluate_debate, format_eval_display
 from cooldown_manager import CooldownTracker
 from behavior_coordinator import BehaviorCoordinator
 from knowledge_indexer import KnowledgeManager, KnowledgeIndex
@@ -48,36 +48,14 @@ from subpersonality import SubpersonalityEngine
 # ============================================================
 
 from config import DEEPSEEK_API_KEY, DEEPSEEK_BASE_URL, DEEPSEEK_MODEL
+from postmortem import run_1v1_postmortem
+from summarizer import moderator_summarize, generate_meeting_notes
 
 MAX_ROUNDS = 5
 VAULT_ROOT = str(Path(__file__).parent / "Vault")
 
-# ============================================================
-# Pydantic 模型
-# ============================================================
-
-class UpdatedEmotion(BaseModel):
-    valence: float = Field(ge=-1.0, le=1.0)
-    arousal: float = Field(ge=0.0, le=1.0)
-    dominance: float = Field(ge=0.0, le=1.0)
-    label: str
-
-class DialogueOutput(BaseModel):
-    inner_thought: str
-    spoken_response: str
-    action_tag: str
-    updated_emotion: UpdatedEmotion
-
-    def public_text(self) -> str:
-        """其他角色看到的发言"""
-        return f"{self.action_tag}\n{self.spoken_response}"
-
-class ModeratorOutput(BaseModel):
-    max_consensus: str
-    core_clashes: List[str]
-    emergent_insights: List[str]
-    golden_quotes: List[str]
-    actionable_items: List[str]
+# 共享数据模型 (从 data_models 导入)
+from data_models import UpdatedEmotion, DialogueOutput, ModeratorOutput
 
 # ============================================================
 # AutoGen 编排
@@ -151,6 +129,12 @@ async def run_debate_autogen(
     estimated_tokens = 0
     knowledge_topk = 3         # 可动态调整的知识检索数量
     budget_halted = False
+
+    # 务虚会议收敛检测
+    CONVERGENCE_THRESHOLD = 3      # 连续 N 轮短发言判定收敛
+    CONVERGENCE_MIN_CHARS = 100    # 发言<此字数视为"短发言"
+    convergence_count = 0
+    convergence_halted = False
 
     # 情绪追踪：声明 emotion_state 字典
         # 好感度矩阵初始化
@@ -272,8 +256,13 @@ async def run_debate_autogen(
                     if ps.get("emergent_insights"):
                         related_context += f"\n  关键洞察: {ps['emergent_insights'][0][:80]}"
 
+    mode_id = mode_config.mode_id if mode_config else ""
+    material_block = ""
+    if material_text and mode_id == "bookclub":
+        preview = material_text[:800] + "..." if len(material_text) > 800 else material_text
+        material_block = f"\n\n## 讨论材料\n{preview}\n"
     initial_message = (
-        f"{related_context}\n\n【圆桌讨论开始】\n\n议题：**{topic}**\n\n"
+        f"{related_context}\n\n【圆桌讨论开始】\n\n议题：**{topic}**{material_block}\n\n"
         f"请各位从自己的专业视角发表看法。每人发言时先做内心分析再公开表达。"
         f"注意保持角色一致性。"
     )
@@ -282,18 +271,29 @@ async def run_debate_autogen(
         async for message in group_chat.run_stream(task=initial_message):
             if isinstance(message, StructuredMessage):
                 # Token 预算检查: 如果已触发 halt，跳过后续发言
-                if budget_halted:
+                if budget_halted or convergence_halted:
                     continue
                 msg_content = message.content
                 if isinstance(msg_content, DialogueOutput):
                     try:
                         turn_count += 1
+                        # 务虚会议收敛检测: 追踪短发言
+                        if mode_id == "visionary" and not convergence_halted:
+                            resp_len = len(msg_content.spoken_response)
+                            if resp_len < CONVERGENCE_MIN_CHARS:
+                                convergence_count += 1
+                                if convergence_count >= CONVERGENCE_THRESHOLD:
+                                    convergence_halted = True
+                                    print(f"    🌙 自然收敛: 连续 {convergence_count} 轮短发言（<{CONVERGENCE_MIN_CHARS}字），本场结束")
+                            else:
+                                convergence_count = 0
                         full_log.append({
                             "turn": turn_count,
                             "speaker": message.source,
                             "avatar_title": "",
                             "inner_thought": msg_content.inner_thought,
                             "spoken_response": msg_content.spoken_response,
+
                             "action_tag": msg_content.action_tag,
                             "emotion": msg_content.updated_emotion.model_dump(),
                         })
@@ -480,226 +480,6 @@ async def run_debate_autogen(
 
     print(f"\n  AutoGen 编排完成: {turn_count}/{total_turns} 次发言")
     return full_log
-
-# ============================================================
-# 场后 1v1 复盘
-# ============================================================
-
-async def run_1v1_postmortem(
-    topic: str, persona_a, persona_b,
-    debate_log, session_dir: str, knowledge_dirs: dict = None,
-) -> str:
-    """为主辩论中分歧最大的两个角色运行 3 回合 1v1 复盘。"""
-    from autogen_agentchat.agents import AssistantAgent
-    from autogen_agentchat.teams import RoundRobinGroupChat
-    from autogen_agentchat.messages import StructuredMessage
-
-    model_client = DeepSeekChatCompletionClient(
-        api_key=DEEPSEEK_API_KEY, base_url=DEEPSEEK_BASE_URL, model=DEEPSEEK_MODEL,
-    )
-
-    a_prompt = persona_a.system_prompt() + f"""
-
-## 场后 1v1 复盘
-你与 **{persona_b.name}** 在主辩论中分歧最大。现在是私下交锋。
-可以更直接、更犀利——不需照顾第三方感受。
-从你的框架出发，告诉对方他/她哪里错了，为什么。
-"""
-    b_prompt = persona_b.system_prompt() + f"""
-
-## 场后 1v1 复盘
-你与 **{persona_a.name}** 在主辩论中分歧最大。现在是私下交锋。
-可以更直接、更犀利——不需照顾第三方感受。
-从你的框架出发，告诉对方他/她哪里错了，为什么。
-"""
-
-    agent_a = AssistantAgent(
-        name=persona_a.name, model_client=model_client, system_message=a_prompt,
-        description=persona_a.avatar_title,
-        output_content_type=DialogueOutput,
-        output_content_type_format="{public_text}",
-        model_client_stream=False,
-    )
-    agent_b = AssistantAgent(
-        name=persona_b.name, model_client=model_client, system_message=b_prompt,
-        description=persona_b.avatar_title,
-        output_content_type=DialogueOutput,
-        output_content_type_format="{public_text}",
-        model_client_stream=False,
-    )
-
-    SDM = StructuredMessage[DialogueOutput]
-    group = RoundRobinGroupChat(
-        participants=[agent_a, agent_b], max_turns=6,
-        custom_message_types=[SDM],
-    )
-
-    turns = []
-    async for msg in group.run_stream(
-        task=f"议题: {topic}\n\n你们在主辩论中分歧最大。请直接交锋——指出对方的核心错误。"
-    ):
-        if isinstance(msg, StructuredMessage) and isinstance(msg.content, DialogueOutput):
-            turns.append(f"**{msg.source}**: {msg.content.spoken_response}")
-
-    duel_text = "\n\n".join(turns)
-
-    # 保存到会议目录
-    duel_md = f"# 1v1 复盘: {persona_a.name} vs {persona_b.name}\n\n**议题**: {topic}\n\n" + duel_text
-    os.makedirs(session_dir, exist_ok=True)
-    duel_path = os.path.join(session_dir, f"1v1_{persona_a.name}_vs_{persona_b.name}.md")
-    with open(duel_path, "w", encoding="utf-8") as f:
-        f.write(duel_md)
-
-    # 写入双方 Knowledge 目录
-    from datetime import datetime
-    date_str = datetime.now().strftime("%Y-%m-%d")
-    for p, opponent in [(persona_a, persona_b), (persona_b, persona_a)]:
-        kdir = (knowledge_dirs or {}).get(p.name, "")
-        if kdir:
-            fname = f"{date_str}_交锋_{opponent.name}_{topic[:15]}.md"
-            fpath = os.path.join(kdir, fname)
-            with open(fpath, "w", encoding="utf-8") as f:
-                f.write(f"# 与 {opponent.name} 的交锋记忆\n\n**议题**: {topic}\n\n{duel_text}\n")
-
-    return duel_text
-
-# ============================================================
-# 主持人总结 (使用 Instructor)
-# ============================================================
-
-def moderator_summarize(topic: str, log: List[dict]) -> ModeratorOutput:
-    """LLM 主持人生成结构化总结"""
-    import instructor as inst
-    from openai import OpenAI
-
-    client = inst.from_openai(
-        OpenAI(api_key=DEEPSEEK_API_KEY, base_url=DEEPSEEK_BASE_URL),
-        mode=inst.Mode.JSON,
-    )
-
-    convo_text = "\n\n".join(
-        f"[#{e['turn']}] {e['speaker']}（{e['avatar_title']}）{e['action_tag']}：{e['spoken_response']}"
-        for e in log
-    )
-
-    prompt = f"""你是圆桌讨论的主持人。以下是一场关于"{topic}"的辩论记录。请生成结构化总结。
-
-## 辩论记录
-{convo_text}
-
-## 要求
-- max_consensus: 所有角色一致认同的点（一句话）
-- core_clashes: 核心分歧列表，每个格式为 "[角色A]:[vs角色B]:[分歧主题与各自立场]"
-- emergent_insights: 突破性灵感，每条格式 "[描述] (提议者: [名字])"
-- golden_quotes: 角色金句，每条格式 '[名字]: "原话"'
-- actionable_items: 可执行方向列表
-"""
-
-    return client.chat.completions.create(
-        model=DEEPSEEK_MODEL,
-        response_model=ModeratorOutput,
-        messages=[{"role": "user", "content": prompt}],
-        max_tokens=1500,
-        temperature=0.5,
-    )
-
-# ============================================================
-# 会议笔记生成
-# ============================================================
-
-def generate_meeting_notes(
-    topic: str, personas: List[Persona], log: List[dict],
-    summary: ModeratorOutput, output_dir: str,
-    eval_result=None,
-) -> str:
-    session_name = re.sub(r'[^\w\s-]', '', topic)[:30].strip()
-    timestamp = datetime.now().strftime("%Y-%m-%d %H:%M")
-    session_dir = os.path.join(
-        output_dir,
-        f"{datetime.now().strftime('%Y%m%d-%H%M')}_{session_name}"
-    )
-    os.makedirs(session_dir, exist_ok=True)
-
-    persona_list = "、".join(p.name for p in personas)
-
-    clashes_md = "\n".join(f"  - {c}" for c in summary.core_clashes) if summary.core_clashes else "  - （无明显分歧）"
-    insights_md = "\n".join(f"1. **[灵感 {i+1:02d}]**：{insight}" for i, insight in enumerate(summary.emergent_insights)) if summary.emergent_insights else "1. （无）"
-    quotes_md = "\n".join(f"- {q}" for q in summary.golden_quotes) if summary.golden_quotes else "- （无）"
-    actions_md = "\n".join(f"- [ ] {item}" for item in summary.actionable_items) if summary.actionable_items else "- [ ] （待补充）"
-
-    notes = f"""# ［圆桌会议记录］主题：{topic}
-
-**日期**：{timestamp}  |  **主持人**：硅基引导者  |  **参会角色**：{persona_list}
-
----
-
-## 1. 核心共识与碰撞断层
-
-- 🤝 **最大共识**：{summary.max_consensus}
-- ⚡ **核心分歧点**：
-{clashes_md}
-
-## 2. 💡 涌现灵感矩阵
-
-> *以下为碰撞中产生的非典型创意／突破性观点：*
-
-{insights_md}
-
-## 3. 📝 角色发言金句与立场记录
-
-{quotes_md}
-
-## 4. 🏁 结论与后续可执行方向
-
-{actions_md}
-
----
-
-*由硅基纸片人圆桌系统自动生成 · AutoGen GroupChat 编排 · {MAX_ROUNDS} 轮 · 共 {len(log)} 次发言*
-"""
-    fpath = os.path.join(session_dir, "Meeting_Notes.md")
-    with open(fpath, "w", encoding="utf-8") as f:
-        f.write(notes)
-
-    # JSON 日志（含评估分数）
-    log_path = os.path.join(session_dir, "debate_log.json")
-    log_data = {
-        "topic": topic, "timestamp": timestamp,
-        "personas": [p.name for p in personas],
-        "rounds": MAX_ROUNDS, "turns": len(log),
-        "engine": "AutoGen GroupChat + DeepSeekChatCompletionClient",
-        "log": log, "summary": summary.model_dump(),
-    }
-    # 追加评估分数（如果已生成）
-    if eval_result:
-        log_data["evaluation"] = eval_result.model_dump()
-    with open(log_path, "w", encoding="utf-8") as f:
-        json.dump(log_data, f, ensure_ascii=False, indent=2)
-
-    # Obsidian 写回
-    vault_path = os.path.join("02_Active_Sessions", os.path.basename(session_dir), "Meeting_Notes.md")
-    if write_to_vault(vault_path, notes):
-        print(f"  📡 Obsidian REST API 写回成功")
-
-    # 跨场议题关联: 保存辩论摘要到索引目录
-    cross_session_dir = os.path.join(VAULT_ROOT, "04_Cross_Sessions")
-    os.makedirs(cross_session_dir, exist_ok=True)
-    summary_data = {
-        "topic": topic,
-        "timestamp": timestamp,
-        "personas": [p.name for p in personas],
-        "max_consensus": summary.max_consensus,
-        "core_clashes": summary.core_clashes[:3] if summary.core_clashes else [],
-        "emergent_insights": summary.emergent_insights[:3] if summary.emergent_insights else [],
-        "session_dir": os.path.basename(session_dir),
-    }
-    summary_path = os.path.join(cross_session_dir, f"{os.path.basename(session_dir)}.json")
-    with open(summary_path, "w", encoding="utf-8") as f:
-        json.dump(summary_data, f, ensure_ascii=False, indent=2)
-
-    return fpath
-
-# ============================================================
 # 主入口
 # ============================================================
 
@@ -767,6 +547,7 @@ def main():
             kdir = os.path.join(VAULT_ROOT, "01_Persona_Pool", cat, f"{p.name}_Knowledge")
             if os.path.isdir(kdir):
                 knowledge_dir_map[p.name] = kdir
+                p._knowledge_dir = kdir
                 break
 
     # 客座专家状态初始化
@@ -927,7 +708,7 @@ def main():
     # 2. 主持人总结
     print("\n--- 主持人总结 ---")
     try:
-        summary = moderator_summarize(args.topic, log)
+        summary = moderator_summarize(args.topic, log, mode_config=mode_config)
         print(f"  最大共识: {summary.max_consensus[:80]}...")
         print(f"  核心分歧: {len(summary.core_clashes)} 个")
         print(f"  涌现灵感: {len(summary.emergent_insights)} 条")
@@ -963,19 +744,18 @@ def main():
                 except Exception as e:
                     print(f"    ⚠ 保存失败: {e}")
 
-                # 更新 YAML growth_log 指针
-                key_themes = r.cognitive_patterns[:2] + r.growth_edges[:1]
-                try:
-                    cooldown.update_yaml_growth_log(
-                        p.id, p.name, VAULT_ROOT, args.topic,
-                        saved_files, key_themes,
-                    )
-                except Exception as e:
-                    print(f"    ⚠ YAML 更新失败: {e}")
 
-            # 记录成长 (cooldown 内部记录)
-            if r.cognitive_patterns or r.growth_edges:
-                cooldown.record_growth(p.id, p.name, r.cognitive_patterns, r.growth_edges)
+                    # 写入 evolution ledger (_evolution.jsonl)
+                    try:
+                        save_to_evolution(
+                            p.name, kdir,
+                            r.cognitive_patterns, r.growth_edges,
+                            session_id, args.topic,
+                        )
+                    except Exception:
+                        pass  # evolution ledger 写入失败不阻塞主流程
+
+
         except Exception as e:
             print(f"  ⚠ {p.name} 反思失败: {e}")
 
@@ -1023,7 +803,7 @@ def main():
     # 5. 会议笔记
     print("\n--- 会议笔记 ---")
     session_dir = os.path.join(VAULT_ROOT, "02_Active_Sessions")
-    notes_path = generate_meeting_notes(args.topic, personas, log, summary, session_dir, eval_result=eval_result)
+    notes_path = generate_meeting_notes(args.topic, personas, log, summary, session_dir, eval_result=eval_result, mode_config=mode_config)
     print(f"  会议笔记: {notes_path}")
 
     print(f"\n{'='*60}")

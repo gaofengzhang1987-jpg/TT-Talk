@@ -21,6 +21,7 @@ class CooldownTracker:
     def __init__(self, tracker_path: str):
         self.path = tracker_path
         self.data = self._load()
+        self.niche_map = self._load_niche_map()
 
     def _load(self) -> dict:
         if os.path.exists(self.path):
@@ -34,6 +35,22 @@ class CooldownTracker:
             "cooldown_counts": {},     # {persona_id: remaining_cooldown_sessions}
             "growth_log": {},          # {persona_id: [{insight, session_id, timestamp}, ...]}
         }
+
+    def _load_niche_map(self) -> dict:
+        """加载生态位元数据映射 {persona_id: {niche, niche_count}}"""
+        niche_path = os.path.join(os.path.dirname(self.path), "niche_map.json")
+        if os.path.exists(niche_path):
+            try:
+                with open(niche_path, 'r', encoding='utf-8') as f:
+                    return json.load(f)
+            except (json.JSONDecodeError, FileNotFoundError):
+                pass
+        return {}
+
+    def _get_niche_count(self, persona_id: str) -> int:
+        """返回角色所在生态位的人数。默认 2（保守假设为非单人位）"""
+        info = self.niche_map.get(persona_id, {})
+        return info.get("niche_count", 2)
 
     def _save(self):
         os.makedirs(os.path.dirname(self.path), exist_ok=True)
@@ -71,8 +88,41 @@ class CooldownTracker:
         self._save()
 
     def get_excluded_ids(self) -> Set[str]:
-        """返回当前处于冷却期的角色 ID 集合"""
-        return set(self.data["cooldown_counts"].keys())
+        """返回硬排除的角色 ID（单人位永不被硬排除，仅软冷却降权）"""
+        excluded = set(self.data["cooldown_counts"].keys())
+        # 移除单人位角色（这些角色只用软冷却）
+        return {pid for pid in excluded if self._get_niche_count(pid) > 1}
+
+    def get_usage_count(self, persona_id: str) -> int:
+        """返回角色历史出场次数"""
+        count = 0
+        for s in self.data.get("sessions", []):
+            if persona_id in s.get("personas", []):
+                count += 1
+        return count
+
+    def get_soft_cooldown_multiplier(self, persona_id: str, niche_count: int = None) -> float:
+        """软冷却降权系数。冷却期内评分×0.7（单人位×0.85），未冷却返回1.0"""
+        remaining = self.data.get("cooldown_counts", {}).get(persona_id, 0)
+        if remaining <= 0:
+            return 1.0
+        # 单人位保护: 冷却惩罚更轻
+        nc = niche_count if niche_count is not None else self._get_niche_count(persona_id)
+        if nc <= 1:
+            return 0.85
+        return 0.70
+
+    def get_rotation_bonus(self, persona_id: str, threshold: int = 8) -> float:
+        """长期未出场角色获得轮转bonus。≥threshold场未选→+0.30加权"""
+        sessions = self.data.get("sessions", [])
+        if len(sessions) < threshold:
+            return 0.0
+        last_n = sessions[-threshold:]
+        for s in last_n:
+            if persona_id in s.get("personas", []):
+                return 0.0  # 最近threshold场内有出场
+        return 0.30
+
 
     def record_growth(self, persona_id: str, persona_name: str,
                       cognitive_patterns: List[str], growth_edges: List[str]):
