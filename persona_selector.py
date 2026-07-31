@@ -152,9 +152,22 @@ def _total_tension(personas: List[Persona]) -> float:
             keys = set(va.keys()) | set(vb.keys())
             if not keys:
                 continue
-            dist = math.sqrt(sum((va.get(k, 0.0) - vb.get(k, 0.0)) ** 2 for k in keys))
+            try:
+                dist = math.sqrt(sum((_to_float(va.get(k, 0.0)) - _to_float(vb.get(k, 0.0))) ** 2 for k in keys))
+            except (TypeError, ValueError):
+                dist = 0.0
             total += dist
     return total
+
+
+def _to_float(v) -> float:
+    """安全转换为 float，处理 dict 等非数值类型。"""
+    if isinstance(v, dict):
+        return 0.0
+    try:
+        return float(v)
+    except (TypeError, ValueError):
+        return 0.0
 
 
 # ============================================================
