@@ -13,10 +13,9 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-# 后续任务注册路由时打开:
-# from server.routes import modes, personas, sessions
-# app.include_router(modes.router, prefix="/api")
-# ...
+from server.routes import modes, personas
+app.include_router(modes.router, prefix="/api")
+app.include_router(personas.router, prefix="/api")
 
 
 @app.get("/api/health")
