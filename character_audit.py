@@ -215,105 +215,148 @@ def main():
 
 
 
-def cmd_health():
-    """角色池健康度仪表盘"""
-    import json, os
-    from pathlib import Path
+def _persona_key(persona: Persona) -> str:
+    """归一化角色 ID：优先 YAML 中的 persona_id/id，回退 loader id。"""
+    raw = getattr(persona, "raw", {})
+    return str(raw.get("persona_id") or raw.get("id") or persona.id)
+
+
+def _niche_for(persona: Persona, niche_map: dict) -> str:
+    """解析角色生态位：niche_map → YAML domain 兜底。"""
+    for key in (_persona_key(persona), persona.id, persona.name):
+        info = niche_map.get(key)
+        if isinstance(info, dict) and info.get("niche"):
+            return str(info["niche"])
+        if isinstance(info, str) and info:
+            return info
+    domain = persona.raw.get("domain")
+    if isinstance(domain, str) and domain.strip():
+        return domain.strip()
+    return "Unknown"
+
+
+def build_health_report(personas: List[Persona], tracker: dict, niche_map: dict) -> dict:
+    """计算角色池健康度，供 --health 输出和测试复用。"""
     from collections import Counter
 
-    VAULT_ROOT = str(Path(__file__).parent / "Vault")
-    from persona_loader import load_all_personas
-    all_p = load_all_personas(VAULT_ROOT)
+    sessions = tracker.get("sessions", []) if isinstance(tracker, dict) else []
+    growth = tracker.get("growth_log", {}) if isinstance(tracker, dict) else {}
 
-    tracker_path = os.path.join(VAULT_ROOT, "00_System_Specs", "session_tracker.json")
+    persona_by_key = {}
+    for p in personas:
+        persona_by_key[_persona_key(p)] = p
+        persona_by_key[p.id] = p
+        persona_by_key[p.name] = p
+
+    usage = Counter()
+    for session in sessions:
+        for pid in session.get("personas", []) if isinstance(session, dict) else []:
+            persona = persona_by_key.get(pid)
+            if persona:
+                usage[persona.name] += 1
+
+    growth_count = Counter()
+    for pid, entries in growth.items():
+        persona = persona_by_key.get(pid)
+        if persona:
+            growth_count[persona.name] = len(entries) if isinstance(entries, list) else 0
+
+    niche_by_name = {}
+    niche_personas = {}
+    for p in personas:
+        niche = _niche_for(p, niche_map)
+        niche_by_name[p.name] = niche
+        niche_personas.setdefault(niche, []).append(p)
+
+    total_sessions = len(sessions)
+    recent_n = min(10, total_sessions)
+    recent_niches = set()
+    recent_8_names = set()
+    for session in sessions[-recent_n:]:
+        for pid in session.get("personas", []) if isinstance(session, dict) else []:
+            persona = persona_by_key.get(pid)
+            if persona:
+                recent_niches.add(niche_by_name[persona.name])
+    for session in sessions[-8:]:
+        for pid in session.get("personas", []) if isinstance(session, dict) else []:
+            persona = persona_by_key.get(pid)
+            if persona:
+                recent_8_names.add(persona.name)
+
+    sleeping = [p.name for p in personas if usage[p.name] == 0 and growth_count[p.name] == 0]
+    cold = [
+        p.name for p in personas
+        if total_sessions >= 8 and p.name not in recent_8_names and usage[p.name] > 0
+    ]
+    hot = [p.name for p in personas if usage[p.name] > 15 and growth_count[p.name] < 5]
+    empty_niches = [n for n, ps in niche_personas.items() if sum(usage[p.name] for p in ps) == 0]
+
+    return {
+        "total_sessions": total_sessions,
+        "recent_n": recent_n,
+        "usage": dict(usage),
+        "growth_count": dict(growth_count),
+        "niche_by_name": niche_by_name,
+        "niche_personas": niche_personas,
+        "recent_niches": recent_niches,
+        "recent_8_names": recent_8_names,
+        "sleeping": sleeping,
+        "cold": cold,
+        "hot": hot,
+        "empty_niches": empty_niches,
+    }
+
+
+def cmd_health():
+    """角色池健康度仪表盘"""
+    import json
+    from pathlib import Path
+
+    vault_root = str(Path(__file__).parent / "Vault")
+    personas = load_all_personas(vault_root)
+
+    tracker_path = os.path.join(vault_root, "00_System_Specs", "session_tracker.json")
     if not os.path.exists(tracker_path):
         print("No session tracker found.")
         return
-
     with open(tracker_path) as f:
         tracker = json.load(f)
 
-    sessions = tracker.get("sessions", [])
-    total_sessions = len(sessions)
-
-    # Build usage map
-    usage = Counter()
-    for s in sessions:
-        for pid in s.get("personas", []):
-            usage[pid] += 1
-
-    # Build niche map from niche_map.json
     niche_map = {}
-    niche_path = os.path.join(VAULT_ROOT, "00_System_Specs", "niche_map.json")
+    niche_path = os.path.join(vault_root, "00_System_Specs", "niche_map.json")
     if os.path.exists(niche_path):
         with open(niche_path) as f:
-            nm = json.load(f)
-        for pid, info in nm.items():
-            niche_map[pid] = info.get("niche", "Unknown")
-    # Fallback for personas not in niche_map
-    for p in all_p:
-        if p.id not in niche_map:
-            niche_map[p.id] = "Unknown"
+            niche_map = json.load(f)
 
-    # Group by niche
-    niche_personas = {}
-    for p in all_p:
-        niche = niche_map.get(p.id, "Unknown")
-        if niche not in niche_personas:
-            niche_personas[niche] = []
-        niche_personas[niche].append(p)
+    report = build_health_report(personas, tracker, niche_map)
 
-    print(f"\n角色池健康度报告 ({total_sessions} 场)")
+    print(f"\n角色池健康度报告 ({report['total_sessions']} 场)")
     print("=" * 60)
 
-    # Niche coverage
-    recent_n = min(10, total_sessions)
-    recent_niches = set()
-    for s in sessions[-recent_n:]:
-        for pid in s.get("personas", []):
-            recent_niches.add(niche_map.get(pid, "Unknown"))
-    print(f"\n生态位覆盖率 (近{recent_n}场): {len(recent_niches)}/{len(niche_personas)}")
+    total_niches = len(report["niche_personas"])
+    print(f"\n生态位覆盖率 (近{report['recent_n']}场): {len(report['recent_niches'])}/{total_niches}")
 
-    # Usage by niche
     print(f"\n出场频率 (生态位分组):")
-    for niche, personas in sorted(niche_personas.items()):
-        total = sum(usage.get(p.id, 0) for p in personas)
+    for niche, ps in sorted(report["niche_personas"].items()):
+        total = sum(report["usage"].get(p.name, 0) for p in ps)
         bar = "█" * min(20, total) + "░" * max(0, 20 - min(20, total))
         tag = ""
-        if total == 0 and total_sessions >= 8:
+        if total == 0 and report["total_sessions"] >= 8:
             tag = " ← COLD"
         elif total > 15:
             tag = " ← HOT"
-        print(f"  {bar} {niche} ({len(personas)}人, {total}次){tag}")
+        print(f"  {bar} {niche} ({len(ps)}人, {total}次){tag}")
 
-    # Cold/sleeping/hot flags
     print(f"\n角色状态标记:")
-    cold = []
-    sleeping = []
-    hot = []
-    growth = tracker.get("growth_log", {})
-    for p in all_p:
-        u = usage.get(p.id, 0)
-        g = len(growth.get(p.id, []))
-        if u == 0 and total_sessions >= 8:
-            if g == 0:
-                sleeping.append(p)
-            else:
-                cold.append(p)
-        elif u > 15 and g < 5:
-            hot.append(p)
+    if report["sleeping"]:
+        print(f"  💤 沉睡 ({len(report['sleeping'])}): {', '.join(report['sleeping'])}")
+    if report["cold"]:
+        print(f"  🧊 冷却 ({len(report['cold'])}): {', '.join(report['cold'])}")
+    if report["hot"]:
+        print(f"  🔥 过曝 ({len(report['hot'])}): {', '.join(report['hot'])}")
 
-    if sleeping:
-        print(f"  💤 沉睡 ({len(sleeping)}): {', '.join(p.name for p in sleeping)}")
-    if cold:
-        print(f"  🧊 冷却 ({len(cold)}): {', '.join(p.name for p in cold)}")
-    if hot:
-        print(f"  🔥 过曝 ({len(hot)}): {', '.join(p.name for p in hot)}")
-
-    # Empty niches
-    empty = [n for n, ps in niche_personas.items() if sum(usage.get(p.id, 0) for p in ps) == 0]
-    if empty:
-        print(f"\n空置生态位 ({len(empty)}): {', '.join(empty)}")
+    if report["empty_niches"]:
+        print(f"\n空置生态位 ({len(report['empty_niches'])}): {', '.join(report['empty_niches'])}")
 
     print()
 

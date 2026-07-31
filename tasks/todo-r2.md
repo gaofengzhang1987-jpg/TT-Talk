@@ -35,7 +35,7 @@
 
 ## R2-3: 健康度仪表盘
 
-- [ ] **Task 4: `character_audit.py --health`**
+- [x] **Task 4: `character_audit.py --health`**
   - Acceptance: 输出按生态位分组的出场频率分布
   - Acceptance: 标记 COLD（≥8场未选）、沉睡（0 出场+0 成长）、过曝（>15 场+成长停滞）
   - Acceptance: 生态位覆盖率统计（最近 N 场）+ 建议优先招募的空置生态位
