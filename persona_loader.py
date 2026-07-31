@@ -220,6 +220,43 @@ spoken_response 回应策略（三选一）：
 """
 
 
+_OCEAN_KEYS = ("openness", "conscientiousness", "extraversion", "agreeableness", "neuroticism")
+
+
+def _extract_ocean(meta: dict) -> Dict[str, float]:
+    """兼容历史角色卡中的 OCEAN schema 变体，统一输出五维 dict。"""
+    candidates = []
+    for key in ("ocean_profile", "ocean", "OCEAN"):
+        value = meta.get(key)
+        if isinstance(value, dict):
+            candidates.append(value)
+
+    personality = meta.get("personality", {})
+    if isinstance(personality, dict):
+        for key in ("OCEAN", "ocean_profile", "ocean"):
+            value = personality.get(key)
+            if isinstance(value, dict):
+                candidates.append(value)
+        candidates.append(personality)
+
+    for candidate in candidates:
+        ocean = {k: candidate[k] for k in _OCEAN_KEYS if k in candidate}
+        if ocean:
+            return ocean
+    return {}
+
+
+def _extract_blindspots(meta: dict) -> List[str]:
+    """兼容历史角色卡中的盲区 schema 变体，统一输出字符串列表。"""
+    for key in ("domain_blindspots", "blind_spots", "knowledge_blindspots"):
+        value = meta.get(key)
+        if isinstance(value, list):
+            return [str(x) for x in value]
+        if isinstance(value, str) and value.strip():
+            return [value.strip()]
+    return []
+
+
 def load_all_personas(vault_root: str) -> List[Persona]:
     """
     从 Vault/01_Persona_Pool/ 下所有子目录加载角色卡。
@@ -245,9 +282,16 @@ def load_all_personas(vault_root: str) -> List[Persona]:
                 basic = meta.get("basic_profile", {})
                 if not isinstance(basic, dict):
                     basic = {}
-                ocean = meta.get("ocean_profile", {})
-                if not isinstance(ocean, dict):
-                    ocean = {}
+                if not basic:
+                    occupation = meta.get("occupation", "")
+                    if isinstance(occupation, list):
+                        occupation = "/".join(str(x) for x in occupation)
+                    basic = {
+                        "age": meta.get("age", "?"),
+                        "occupation": occupation,
+                        "education": meta.get("education", ""),
+                    }
+                ocean = _extract_ocean(meta)
                 vectors = meta.get("matrix_vectors_v2", meta.get("matrix_vectors", {}))
                 if not isinstance(vectors, dict):
                     vectors = {}
@@ -261,6 +305,7 @@ def load_all_personas(vault_root: str) -> List[Persona]:
                         "age": int(age_match.group(1)) if age_match else "?",
                         "occupation": occ_match.group(1).strip() if occ_match else "未知职业",
                     }
+                meta["basic_profile"] = basic
 
                 p = Persona(
                     id=meta.get("persona_id", fname),
@@ -274,7 +319,7 @@ def load_all_personas(vault_root: str) -> List[Persona]:
                     blindspot_narrative=meta.get("blindspot_narrative", ""),
                     debate_style=meta.get("debate_style", "Balanced Discussion"),
                     domain_expertise=meta.get("domain_expertise", []) if isinstance(meta.get("domain_expertise"), list) else [],
-                    domain_blindspots=meta.get("domain_blindspots", []) if isinstance(meta.get("domain_blindspots"), list) else [],
+                    domain_blindspots=_extract_blindspots(meta),
                     growth_log=meta.get("growth_log", []) if isinstance(meta.get("growth_log"), list) else [],
                     raw=meta,
                 )

@@ -24,7 +24,7 @@
 
 ## R2-2: 修复预存测试失败
 
-- [~] **Task 3: 修复弦子-唐婉清矩阵向量距离为 0**
+- [x] **Task 3: 修复弦子-唐婉清矩阵向量距离为 0**
   - Acceptance: `tests/test_matrix_deriver.py` 全部通过（2 个预存失败清零）
   - Acceptance: 弦子 (Creative_Audio) 和唐婉清 (Time_Deep) 的 matrix_vectors 互不相同
   - Acceptance: 不改变其他 persona 的向量数据

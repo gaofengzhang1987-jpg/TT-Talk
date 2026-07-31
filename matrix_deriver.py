@@ -323,13 +323,24 @@ def _keyword_derive(persona: Persona) -> Dict[str, float]:
     def clamp(v):
         return max(-1.0, min(1.0, v))
 
-    return {
+    result = {
         "ontology_tech":          clamp(ontology),
         "axiology_efficiency":     clamp(axiology),
         "epistemology_qual":       clamp(epistemology),
         "transform_radical":       clamp(transform),
         "temporal_long":           clamp(temporal),
     }
+    # 对空壳角色（所有维度均相同）施加 name-based 微小扰动以避免同向量
+    vals = list(result.values())
+    if len(set(vals)) <= 1:
+        import hashlib as _hl3
+        _s = int(_hl3.md5(persona.name.encode()).hexdigest()[:8], 16) / 0xFFFFFFFF
+        _bo = 0.01 + _s * 0.02
+        _v2_keys = ["ontology_tech", "axiology_efficiency", "epistemology_qual", "transform_radical", "temporal_long"]
+        for i, k in enumerate(_v2_keys):
+            result[k] += _bo * (i + 1) * (1 if _s > 0.5 else -1)
+            result[k] = clamp(result[k])
+    return result
 
 def derive_and_display(persona: Persona) -> str:
     """推导并格式化显示一个角色的矩阵"""

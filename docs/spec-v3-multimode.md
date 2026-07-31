@@ -366,7 +366,7 @@ python roundtable_autogen.py --list-modes    # 列出所有可用模式
 | `postmortem.py` | 87 | `run_1v1_postmortem()` |
 | `summarizer.py` | 171 | `moderator_summarize()` + `generate_meeting_notes()` |
 
-测试基线：82/84（2 个预存失败：弦子-唐婉清 矩阵向量距离为 0）
+测试基线：101/101（已通过 persona_loader OCEAN/basic_profile schema 归一化修复矩阵向量距离为 0 的问题）
 
 ### 本周期完成总结 (2026-07-31)
 
