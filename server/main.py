@@ -1,6 +1,7 @@
-from pathlib import Path
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.staticfiles import StaticFiles
+from pathlib import Path
 
 app = FastAPI(title="TT-Talk API", version="1.0.0")
 
@@ -23,3 +24,8 @@ app.include_router(discussion.router)
 @app.get("/api/health")
 async def health():
     return {"status": "ok"}
+
+# 生产环境: 前端构建产物的静态文件托管
+_frontend_dist = Path(__file__).parent.parent / "frontend" / "dist"
+if _frontend_dist.exists():
+    app.mount("/", StaticFiles(directory=str(_frontend_dist), html=True), name="frontend")
