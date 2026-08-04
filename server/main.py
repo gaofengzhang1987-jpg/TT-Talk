@@ -18,7 +18,7 @@ app.include_router(modes.router, prefix="/api")
 app.include_router(personas.router, prefix="/api")
 app.include_router(sessions.router, prefix="/api")
 from server.ws import discussion
-app.include_router(discussion.router)
+app.include_router(discussion.router, prefix="/ws")
 
 
 @app.get("/api/health")
