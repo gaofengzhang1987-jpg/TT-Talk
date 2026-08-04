@@ -16,7 +16,7 @@ async def get_personas(niche: Optional[str] = Query(None)):
         if niche and p_niche != niche:
             continue
         result.append({
-            "id": p.id, "name": p.name, "avatar_title": p.avatar_title,
+            "id": p.id, "name": p.name, "avatar_title": p.avatar_title, "age": p.raw.get("basic_profile", {}).get("age", "?") if isinstance(p.raw.get("basic_profile"), dict) else "?",
             "niche": p_niche, "domain_expertise": p.domain_expertise,
         })
     return result

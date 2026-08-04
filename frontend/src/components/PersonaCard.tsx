@@ -18,8 +18,11 @@ export const PersonaCard: React.FC<Props> = ({ persona, selected, onClick, onRem
         : 'border-transparent hover:border-zinc-300 dark:hover:border-zinc-600'
     } bg-zinc-50 dark:bg-zinc-800`}
   >
-    <div className="text-lg mb-0.5">🎭 {persona.name}</div>
-    <div className="text-xs text-zinc-500">{persona.avatar_title}</div>
+  <div className="text-lg mb-0.5">🎭 {persona.name}</div>
+  <div className="text-xs text-zinc-500">
+    {persona.avatar_title}
+    {persona.age && persona.age !== '?' && <span className="ml-1">· {persona.age}岁</span>}
+  </div>
     {persona.niche && <div className="text-xs text-zinc-400 mt-0.5">{persona.niche}</div>}
     {showScore && persona.score !== undefined && (
       <div className="absolute top-2 right-2 text-xs font-mono text-zinc-400">{(persona.score * 100).toFixed(0)}%</div>

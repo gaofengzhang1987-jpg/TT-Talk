@@ -67,12 +67,14 @@ print(result[:500])
 > 全程零 CodeGraph 调用，同一个文件被 grep/read 重复加载 4-5 次。
 > TT-Talk 已有 `.codegraph/` 索引但 daemon 未运行。
 
-**原则：任何涉及代码阅读/设计审查/重构的 Codex 会话，Agent 首轮必须确认 CodeGraph daemon 正在运行。**
+**原则：任何涉及代码阅读/设计审查/重构的 Codex 会话，Agent 首轮必须确认 CodeGraph 可用。**
 
-- 会话开始时 Agent 检查 `.codegraph/daemon.pid` 是否存在
-- daemon 未运行 → Agent 自行在项目目录启动：`codegraph daemon start`
+- 会话开始时 Agent 运行 `codegraph status` 确认索引状态（`✓ Index is up to date`）
+- CodeGraph daemon 懒加载——运行 `codegraph explore` 时自动拉起，无需显式启动
+- `codegraph daemon` 命令仅用于停止已有 daemon（交互式 TUI），不是启动命令
 - 纯创意类任务（生成角色卡、写会议脚本、不涉及代码文件）可跳过
 - 永远优先使用 `codegraph_explore` 而非 grep + read 组合
+- Shell 回退：`codegraph explore "<query>"`（MCP tool 不可用时）
 
 ```
 ✅ codegraph_explore "roundtable_autogen.py moderator_summarize" → 1 次调用
@@ -90,3 +92,42 @@ print(result[:500])
 - 拆分原则：按代码模块/设计文档章节分线程，每个 ≤ 3 个模块
 - 拆分后新线程重新加载 CodeGraph 上下文，避免累积膨胀
 
+## 8. 开发服务器启动规范（2026-07-31 新增）
+
+> 2026-07-31 踩坑：TT-Talk Web 前端启动测试反复失败，两个问题叠加：
+> 1) 用 `&` 后台启动的 uvicorn/vite 在 exec_command 退出时被 SIGHUP 杀死
+> 2) ClashX 系统代理（127.0.0.1:7890）拦截浏览器对 localhost 的请求
+
+**启动长期运行服务器的方法**：
+
+- 使用 `subprocess.Popen(..., start_new_session=True)` 启动，写入 tmp 脚本执行
+- 禁止用 `&` 或 `nohup` — exec_command 退出时 SIGHUP 整个进程组，进程会挂
+- 禁止在 `exec_command` 中直接 `uvicorn ... &` — 同上，不可靠
+
+**标准启动模板**：
+
+```python
+import subprocess, sys, time
+
+backend = subprocess.Popen(
+    [sys.executable, "-m", "uvicorn", "server.main:app", "--host", "0.0.0.0", "--port", "8000"],
+    cwd="/path/to/project",
+    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+    start_new_session=True,
+)
+
+frontend = subprocess.Popen(
+    ["npx", "vite", "--host", "0.0.0.0"],
+    cwd="/path/to/project/frontend",
+    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+    start_new_session=True,
+)
+
+time.sleep(3)  # 等待启动
+```
+
+**ClashX 代理冲突**：
+
+- 中国网络环境中 ClashX Pro 系统代理会拦截浏览器对 `localhost` 的请求
+- 用户浏览器使用 **`127.0.0.1`** 替代 `localhost`（绕过代理的 localhost 劫持）
+- `open http://localhost:5173` 无效 — 改用 `open http://127.0.0.1:5173`

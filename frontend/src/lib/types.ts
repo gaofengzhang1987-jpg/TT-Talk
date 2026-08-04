@@ -13,6 +13,7 @@ export interface PersonaInfo {
   avatar_title: string;
   niche: string;
   domain_expertise: string[];
+  age?: number | string;
   score?: number;
 }
 

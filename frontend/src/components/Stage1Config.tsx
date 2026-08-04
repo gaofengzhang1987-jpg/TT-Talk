@@ -27,9 +27,11 @@ export const Stage1Config: React.FC = () => {
 
   const handlePreview = async () => {
     if (!topic.trim()) return;
+    const currentCfg = modeCfg || modes.find(m => m.mode_id === modeId);
+    if (!currentCfg) return;
     setLoading(true);
     try {
-      dispatch({ type: 'SET_CONFIG', topic: topic.trim(), modeId, modeConfig: modeCfg!, personCount, rounds });
+      dispatch({ type: 'SET_CONFIG', topic: topic.trim(), modeId, modeConfig: currentCfg, personCount, rounds });
       const personas = await previewSession(topic.trim(), modeId, personCount);
       dispatch({ type: 'SET_PERSONAS', personas });
     } catch (e: any) {
