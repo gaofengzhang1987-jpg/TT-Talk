@@ -211,8 +211,9 @@ def _select_best_combination(
         niche_score = niche_coverage_score(niches)
         # 同生态位惩罚: 已有角色入选的生态位，其他角色得分 ×0.3
         niche_counts = {}
-        for n in niches:
-            niche_counts[n] = niche_counts.get(n, 0) + 1
+        for niche_list in niches:
+            for n in niche_list:
+                niche_counts[n] = niche_counts.get(n, 0) + 1
         same_niche_penalty = 1.0
         for count in niche_counts.values():
             if count > 1:
